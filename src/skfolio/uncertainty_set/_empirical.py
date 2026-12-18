@@ -324,12 +324,19 @@ class EmpiricalCovarianceUncertaintySet(BaseCovarianceUncertaintySet):
             shape_diag[:: n_assets + 1] *= 2
             geometry = np.diag(np.sqrt(shape_diag))
         else:
-            shape = (
-                (np.identity(n_assets**2) + commutation_matrix(covariance))
-                @ np.kron(covariance, covariance)
-                / self.n_eff_
+            # The shape matrix is (I + K)(S kron S) / n_eff, with K the commutation
+            # matrix. N = (I + K) / 2 is a projector that commutes with S kron S, so
+            # the principal square root of the shape matrix is
+            # sqrt(2 / n_eff) N (S^1/2 kron S^1/2). It costs one eigendecomposition
+            # of S instead of a matrix square root of size n_assets**2.
+            eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+            covariance_sqrt = (
+                eigenvectors * np.sqrt(np.clip(eigenvalues, 0, None))
+            ) @ eigenvectors.T
+            kron_sqrt = np.kron(covariance_sqrt, covariance_sqrt)
+            geometry = (kron_sqrt + commutation_matrix(covariance) @ kron_sqrt) * (
+                np.sqrt(0.5 / self.n_eff_)
             )
-            geometry = sla.sqrtm(shape).real
 
         self.uncertainty_set_ = UncertaintySet(radius=radius, geometry=geometry, norm=2)
         return self

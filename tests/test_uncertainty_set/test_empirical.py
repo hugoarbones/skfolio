@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import scipy.linalg as sla
 from sklearn import config_context
 
 from skfolio.moments import ImpliedCovariance
@@ -10,6 +11,7 @@ from skfolio.uncertainty_set import (
     EmpiricalCovarianceUncertaintySet,
     EmpiricalMuUncertaintySet,
 )
+from skfolio.utils.stats import commutation_matrix
 
 
 class TestEmpiricalMuUncertaintySet:
@@ -378,3 +380,28 @@ class TestEmpiricalCovarianceUncertaintySet:
         assert not np.allclose(
             ref.uncertainty_set_.geometry, model.uncertainty_set_.geometry
         )
+
+
+@pytest.mark.parametrize("n_assets", [2, 5, 8])
+def test_covariance_full_geometry_is_principal_root_of_shape(n_assets):
+    """The non-diagonal geometry is the principal square root of the shape matrix."""
+    rng = np.random.default_rng(n_assets)
+    returns = rng.normal(size=(60, n_assets)) @ rng.normal(size=(n_assets, n_assets))
+    model = EmpiricalCovarianceUncertaintySet(diagonal=False).fit(returns)
+    geometry = model.uncertainty_set_.geometry
+    covariance = model.prior_estimator_.return_distribution_.covariance
+    shape = (
+        (np.identity(n_assets**2) + commutation_matrix(covariance))
+        @ np.kron(covariance, covariance)
+        / model.n_eff_
+    )
+    scale = np.abs(shape).max()
+
+    assert geometry.shape == (n_assets**2, n_assets**2)
+    np.testing.assert_allclose(geometry, geometry.T, rtol=0, atol=1e-14 * scale**0.5)
+    np.testing.assert_allclose(geometry @ geometry, shape, rtol=0, atol=1e-12 * scale)
+    assert np.linalg.eigvalsh(geometry).min() >= -1e-12 * scale**0.5
+    # The shape matrix is singular, so sqrtm only agrees to about eight digits.
+    np.testing.assert_allclose(
+        geometry, sla.sqrtm(shape).real, rtol=0, atol=1e-6 * scale**0.5
+    )
