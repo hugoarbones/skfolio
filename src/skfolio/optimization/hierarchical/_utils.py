@@ -90,6 +90,21 @@ class _PortfolioRiskMixin:
             if not np.isfinite(value).all():
                 raise ValueError(f"{name} must be finite.")
 
+        if self.risk_measure in [RiskMeasure.VARIANCE, RiskMeasure.STANDARD_DEVIATION]:
+            # The variance depends only on the weights and the covariance, so it skips
+            # building a portfolio from the full returns. Cluster weights are zero
+            # outside the cluster, so only the cluster's covariance block is read.
+            support = np.flatnonzero(weights)
+            support_weights = weights[support]
+            risk = float(
+                support_weights
+                @ return_distribution.covariance[np.ix_(support, support)]
+                @ support_weights
+            )
+            if self.risk_measure == RiskMeasure.STANDARD_DEVIATION:
+                risk = np.sqrt(risk)
+            return risk
+
         ptf = Portfolio(
             X=return_distribution.returns,
             sample_weight=return_distribution.sample_weight,
@@ -98,15 +113,7 @@ class _PortfolioRiskMixin:
             management_fees=management_fees,
             previous_weights=previous_weights,
         )
-        if self.risk_measure in [RiskMeasure.VARIANCE, RiskMeasure.STANDARD_DEVIATION]:
-            risk = ptf.variance_from_assets(
-                assets_covariance=return_distribution.covariance
-            )
-            if self.risk_measure == RiskMeasure.STANDARD_DEVIATION:
-                risk = np.sqrt(risk)
-        else:
-            risk = getattr(ptf, str(self.risk_measure.value))
-        return risk
+        return getattr(ptf, str(self.risk_measure.value))
 
     def _unitary_risks(self, return_distribution: ReturnDistribution) -> FloatArray:
         """Compute the risk of a portfolio invested entirely in each asset.
@@ -122,6 +129,17 @@ class _PortfolioRiskMixin:
             Risk from allocating all capital to each asset, in distribution order.
         """
         n_assets = return_distribution.returns.shape[1]
+        if self.risk_measure in [RiskMeasure.VARIANCE, RiskMeasure.STANDARD_DEVIATION]:
+            # Each single-asset variance is a diagonal entry of the covariance. The
+            # call with zero weights runs the same input validation as `_risk`.
+            self._risk(
+                weights=np.zeros(n_assets), return_distribution=return_distribution
+            )
+            risks = np.diagonal(return_distribution.covariance).astype(float)
+            if self.risk_measure == RiskMeasure.STANDARD_DEVIATION:
+                risks = np.sqrt(risks)
+            return risks
+
         risks = [
             self._risk(weights=weights, return_distribution=return_distribution)
             for weights in np.identity(n_assets)

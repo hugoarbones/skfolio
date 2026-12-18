@@ -9,6 +9,7 @@ from skfolio.optimization import (
     HierarchicalEqualRiskContribution,
     HierarchicalRiskParity,
 )
+from skfolio.portfolio import Portfolio
 
 
 @pytest.mark.parametrize(
@@ -71,3 +72,40 @@ def test_hierarchical_weighted_risks_and_allocations(
         np.testing.assert_allclose(unitary[0], model._risk(np.eye(6)[0], distribution))
     np.testing.assert_allclose(allocations[0], allocations[1], rtol=1e-8, atol=1e-10)
     assert not np.allclose(allocations[0], allocations[2], rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "optimizer", [HierarchicalRiskParity, HierarchicalEqualRiskContribution]
+)
+@pytest.mark.parametrize(
+    "risk_measure", [RiskMeasure.VARIANCE, RiskMeasure.STANDARD_DEVIATION]
+)
+def test_hierarchical_variance_risk_matches_portfolio(optimizer, risk_measure):
+    """Variance risks read the covariance and match the portfolio computation."""
+    rng = np.random.default_rng(3)
+    returns = rng.normal(0.001, 0.02, (120, 8))
+    model = optimizer(risk_measure=risk_measure).fit(returns)
+    distribution = model.prior_estimator_.return_distribution_
+    covariance = distribution.covariance
+
+    def reference(weights):
+        variance = Portfolio(X=returns, weights=weights).variance_from_assets(
+            assets_covariance=covariance
+        )
+        if risk_measure == RiskMeasure.STANDARD_DEVIATION:
+            return np.sqrt(variance)
+        return variance
+
+    cluster_weights = np.zeros(8)
+    cluster_weights[[1, 4, 6]] = [0.2, 0.5, 0.3]
+    for weights in [cluster_weights, np.full(8, 1 / 8), np.eye(8)[2]]:
+        np.testing.assert_allclose(
+            model._risk(weights=weights, return_distribution=distribution),
+            reference(weights),
+            rtol=1e-12,
+        )
+    np.testing.assert_allclose(
+        model._unitary_risks(return_distribution=distribution),
+        [reference(weights) for weights in np.eye(8)],
+        rtol=1e-12,
+    )
